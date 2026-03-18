@@ -195,6 +195,11 @@ void RuntimeFeatureSettings::init() {
 	SetupOnOffSetting(settings[RuntimeFeatureSettingType::TrimFromStartOfAudioClip],
 	                  STRING_FOR_COMMUNITY_FEATURE_TRIM_FROM_START_OF_AUDIO_CLIP, "trimFromStartOfAudioClip",
 	                  RuntimeFeatureStateToggle::On);
+
+	// Ableton Grid Mode: send SysEx pad events to Ableton via USB Port 3
+	SetupOnOffSetting(settings[RuntimeFeatureSettingType::AbletonGridMode],
+	                  STRING_FOR_COMMUNITY_FEATURE_ABLETON_GRID_MODE, "abletonGridMode",
+	                  RuntimeFeatureStateToggle::Off);
 }
 
 void RuntimeFeatureSettings::readSettingsFromFile() {

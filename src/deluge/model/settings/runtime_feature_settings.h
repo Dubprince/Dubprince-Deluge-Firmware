@@ -65,6 +65,7 @@ enum RuntimeFeatureSettingType : uint32_t {
 	AlternativeTapTempoBehaviour,
 	HorizontalMenus,
 	TrimFromStartOfAudioClip,
+	AbletonGridMode, // Ableton Grid Mode: send SysEx grid events
 	MaxElement // Keep as boundary
 };
 

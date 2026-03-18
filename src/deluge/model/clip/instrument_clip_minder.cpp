@@ -37,6 +37,7 @@
 #include "hid/led/indicator_leds.h"
 #include "io/midi/midi_engine.h"
 #include "io/midi/midi_transpose.h"
+#include "model/settings/runtime_feature_settings.h"
 #include "memory/general_memory_allocator.h"
 #include "model/action/action_logger.h"
 #include "model/clip/clip_instance.h"
@@ -515,6 +516,13 @@ ActionResult InstrumentClipMinder::buttonAction(deluge::hid::Button b, bool on, 
 			    ((currentUI != &automationView) || (currentUI == &automationView && automationView.inNoteEditor()));
 
 			getCurrentInstrumentClip()->clear(action, modelStack, clearAutomation, clearSequenceAndMPE);
+
+			// [Ableton Grid Mode v7] Notify Ableton that the clip was cleared
+			if (clearSequenceAndMPE
+			    && runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)
+			    && getCurrentOutputType() == OutputType::MIDI_OUT) {
+				midiEngine.sendAbletonClearClip();
+			}
 
 			// New default as part of Automation Clip View Implementation
 			// If this is enabled, then when you are in a regular Instrument Clip View (Synth, Kit, MIDI, CV), clearing

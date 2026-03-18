@@ -31,6 +31,9 @@
 #include "playback/mode/playback_mode.h"
 #include "playback/mode/session.h"
 #include "playback/playback_handler.h"
+#include "io/midi/midi_engine.h"
+#include "model/settings/runtime_feature_settings.h"
+#include "gui/views/instrument_clip_view.h"
 
 uint32_t ClipView::getMaxZoom() {
 	return getCurrentClip()->getMaxZoom();
@@ -172,6 +175,13 @@ ActionResult ClipView::horizontalEncoderAction(int32_t offset) {
 
 		uint32_t newLength = changeClipLength(offset, oldLength, action);
 
+		// [Ableton Grid Mode v9] Notify Ableton that clip length changed
+		// Guard: only send from Instrument Clip View (not Arrangement View)
+		if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)
+		    && getCurrentUI() == &instrumentClipView) {
+			midiEngine.sendAbletonClipLength(newLength);
+		}
+
 		displayNumberOfBarsAndBeats(newLength, currentSong->xZoom[NAVIGATION_CLIP], false, "LONG");
 
 		if (action) {
@@ -209,6 +219,15 @@ ActionResult ClipView::horizontalEncoderAction(int32_t offset) {
 		if (!wasShifted) {
 			// No need to show the user why it didnt succeed, usually these cases are fairly trivial
 			return ActionResult::DEALT_WITH;
+		}
+
+		// [Ableton Grid Mode v8] Notify Ableton that the clip was shifted horizontally
+		if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)) {
+			uint32_t squareSizeTicks = (uint32_t)squareSize;
+			uint32_t sixteenth       = currentSong->getSixteenthNoteLength();
+			uint8_t  step128         = (uint8_t)(squareSizeTicks * 8u / sixteenth);
+			if (step128 == 0) step128 = 1;
+			midiEngine.sendAbletonClipShift(offset, step128);
 		}
 
 		uiNeedsRendering(getRootUI(), 0xFFFFFFFF, 0);

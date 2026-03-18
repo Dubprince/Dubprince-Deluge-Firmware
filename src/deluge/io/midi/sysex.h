@@ -53,8 +53,9 @@ enum SysexCommands : uint8_t {
 	HID,        // HID access
 	Debug,      // Debugging
 	Json,       // Json Request
-	JsonReply,  // Json Response
-	Pong = 0x7F // Pong reply
+	JsonReply,         // Json Response
+	AbletonGrid = 0x10, // Ableton Grid Mode pad events
+	Pong = 0x7F        // Pong reply
 };
 
 } // namespace SysEx

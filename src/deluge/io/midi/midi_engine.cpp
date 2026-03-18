@@ -1081,3 +1081,213 @@ void MidiEngine::midiMessageReceived(MIDICable& cable, uint8_t statusType, uint8
 		         kMIDIOutputFilterNoMPE, shouldSendUSB);
 	}
 }
+
+// ── Ableton Grid Mode v3 ──────────────────────────────────────────────────
+// Sends a 15-byte SysEx pad event over USB Port 3.
+//
+// Format: F0 00 21 7B 01 10 02 <note> <abs_col_lo> <abs_col_hi>
+//                               <on_off> <velocity> <row> <step_128ths> F7
+//
+//   abs_col_lo   = absolute_16th_col & 0x7F   (low  7 bits)
+//   abs_col_hi   = (absolute_16th_col >> 7) & 0x7F  (high bits)
+//   step_128ths  = step size in 128th-note units (8 = 1/16, 16 = 1/8 …)
+//
+void MidiEngine::sendAbletonGridEvent(uint8_t note, uint8_t row,
+                                      uint16_t abs_col, bool on,
+                                      uint8_t velocity, uint8_t step_128ths) {
+	const uint8_t sysexData[] = {
+		SysEx::SYSEX_START,
+		SysEx::DELUGE_SYSEX_ID_BYTE0,
+		SysEx::DELUGE_SYSEX_ID_BYTE1,
+		SysEx::DELUGE_SYSEX_ID_BYTE2,
+		SysEx::DELUGE_SYSEX_ID_BYTE3,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid), // 0x10
+		0x02,                                   // protocol version 3
+		note,                                   // MIDI note of the row
+		static_cast<uint8_t>(abs_col & 0x7F),   // absolute column low 7 bits
+		static_cast<uint8_t>((abs_col >> 7) & 0x7F), // absolute column high bits
+		static_cast<uint8_t>(on ? 1 : 0),       // 1 = press, 0 = release
+		velocity,                               // pad velocity (0-127)
+		row,                                    // display row (0-7)
+		step_128ths,                            // step size in 128th-note units
+		SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+// Ableton Grid Mode v4: notify the Ableton script that the pattern was doubled.
+// len16 = original loop length in 16th-note units (before the doubling).
+// The script uses this to know exactly which region to copy, regardless of
+// how long the Ableton clip is.
+void MidiEngine::sendAbletonPatternDouble(uint16_t len16) {
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x03,                                   // protocol v4: pattern-doubled
+		static_cast<uint8_t>(len16 & 0x7Fu),    // loop length lo 7 bits
+		static_cast<uint8_t>((len16 >> 7) & 0x7Fu), // loop length hi 7 bits
+		SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+// Ableton Grid Mode v5: scroll encoder was turned.
+// axis 0=horizontal 1=vertical,  direction 0=left/down  1=right/up
+void MidiEngine::sendAbletonScroll(uint8_t axis, uint8_t direction) {
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x05,       // protocol v5: scroll
+		axis,       // 0=horizontal, 1=vertical
+		direction,  // 0=left/down,  1=right/up
+		SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+// Ableton Grid Mode v6: note velocity was adjusted (hold pad + turn <>encoder).
+// abs_col in step units, step_128ths = step size in 128th-note units (same as v3).
+// Also signals that the instrument defaultVelocity was updated to this value.
+void MidiEngine::sendAbletonVelocityAdjust(uint8_t note, uint16_t abs_col,
+                                            uint8_t velocity, uint8_t step_128ths) {
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x06,                                       // protocol v6: velocity adjust
+		note,                                       // MIDI note of the row
+		static_cast<uint8_t>(abs_col & 0x7F),       // absolute column low 7 bits
+		static_cast<uint8_t>((abs_col >> 7) & 0x7F), // absolute column high bits
+		velocity,                                   // new velocity (1-127)
+		step_128ths,                                // step size in 128th-note units
+		SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+void MidiEngine::sendAbletonClearClip() {
+	// [Ableton Grid Mode v7] Notify Ableton that the clip was cleared
+	// (<>encoder held + BACK pressed in Instrument Clip View)
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x07,          // protocol v7: clear clip
+		SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+void MidiEngine::sendAbletonClipShift(int32_t offset, uint8_t step_128ths) {
+	// [Ableton Grid Mode v8] Notify Ableton that all notes were shifted horizontally
+	// (Y_ENC held + H_ENC turned in Instrument Clip View)
+	uint8_t direction = (offset > 0) ? 1 : 0; // 0=left, 1=right
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x08,           // protocol v8: clip shift
+		direction,
+		step_128ths,    // step size in 128th-note units (e.g. 8 = 1/16)
+		SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+void MidiEngine::sendAbletonClipLength(uint32_t newLengthTicks) {
+	// [Ableton Grid Mode v9] Notify Ableton that clip length changed
+	// (Shift + H_ENC turned in Instrument Clip View)
+	// Length sent in 128th-note units (consistent with step_128ths in other protocols)
+	// e.g. 1 bar = 128, 2 bars = 256, 4 bars = 512
+	uint32_t sixteenth    = currentSong->getSixteenthNoteLength();
+	uint32_t length_128ths = (sixteenth > 0) ? (newLengthTicks * 8u / sixteenth) : 0;
+	// Encode as 3 × 7-bit bytes (little-endian), supports up to 2^21 = ~16384 bars
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x09,                                                   // protocol v9: clip length
+		static_cast<uint8_t>(length_128ths & 0x7F),            // bits 0–6
+		static_cast<uint8_t>((length_128ths >> 7) & 0x7F),     // bits 7–13
+		static_cast<uint8_t>((length_128ths >> 14) & 0x7F),    // bits 14–20
+		SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+void MidiEngine::sendAbletonNoteProb(uint8_t note, uint16_t abs_col,
+                                     uint8_t prob_percent, uint8_t step_128ths) {
+	// [Ableton Grid Mode v11] Notify Ableton that a note's probability was adjusted
+	// (hold Pad + turn Select anticlockwise in Instrument Clip View)
+	// prob_percent: 5–100, converted from Deluge internal value (1–20) × 5
+	// Sends absolute value so Deluge and Ableton always remain in sync.
+	uint8_t col_lo = static_cast<uint8_t>(abs_col & 0x7F);
+	uint8_t col_hi = static_cast<uint8_t>((abs_col >> 7) & 0x7F);
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x0B,         // protocol v11: note probability
+		note,         // MIDI note 0–127
+		col_lo,       // absolute column bits 0–6
+		col_hi,       // absolute column bits 7–13
+		prob_percent, // probability 5–100 (fits in 7 bits)
+		step_128ths,  // step size in 128th-note units
+		SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+void MidiEngine::sendAbletonNoteNudge(uint8_t note, uint16_t abs_col,
+                                      uint8_t direction, uint8_t step_128ths) {
+	// [Ableton Grid Mode v14] Note nudged horizontally (Hold Pad + press & turn Horizontal)
+	// direction: 0=left/earlier  1=right/later
+	// Ableton script nudges by 1/128th note per call (step_128ths provided for context)
+	uint8_t col_lo = static_cast<uint8_t>(abs_col & 0x7F);
+	uint8_t col_hi = static_cast<uint8_t>((abs_col >> 7) & 0x7F);
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x0E, note, col_lo, col_hi, direction, step_128ths, SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+void MidiEngine::sendAbletonCopyNotes(uint16_t start_col, uint8_t step_128ths) {
+	// [Ableton Grid Mode v12] Notify Ableton to capture clipboard from current screen
+	// (Hold Learn + turn Horizontal in Instrument Clip View)
+	// start_col: absolute column of left screen edge; screen is always kDisplayWidth cols wide
+	uint8_t col_lo = static_cast<uint8_t>(start_col & 0x7F);
+	uint8_t col_hi = static_cast<uint8_t>((start_col >> 7) & 0x7F);
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x0C, col_lo, col_hi, step_128ths, SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+void MidiEngine::sendAbletonPasteNotes(uint16_t start_col, uint8_t step_128ths) {
+	// [Ableton Grid Mode v13] Notify Ableton to paste clipboard at current screen position
+	// (Hold Learn + Shift + turn Horizontal in Instrument Clip View)
+	uint8_t col_lo = static_cast<uint8_t>(start_col & 0x7F);
+	uint8_t col_hi = static_cast<uint8_t>((start_col >> 7) & 0x7F);
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x0D, col_lo, col_hi, step_128ths, SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}
+
+void MidiEngine::sendAbletonTranspose(int32_t semitones) {
+	// [Ableton Grid Mode v10] Notify Ableton that the clip was transposed
+	// (Y_ENC held + V_ENC turned in Instrument Clip View)
+	// semitones = ±12 (octave, no Shift) or ±1 (semitone, with Shift)
+	// Encoded with +64 bias so the value fits in a single 7-bit MIDI byte (0–127):
+	//   +12 → 76,  +1 → 65,  -1 → 63,  -12 → 52
+	uint8_t biased = static_cast<uint8_t>(semitones + 64);
+	uint8_t sysexData[] = {
+		0xF0, 0x00, 0x21, 0x7B, 0x01,
+		static_cast<uint8_t>(SysEx::SysexCommands::AbletonGrid),
+		0x0A,    // protocol v10: transpose
+		biased,
+		SysEx::SYSEX_END
+	};
+	MIDIDeviceManager::upstreamUSBMIDICable3.sendSysex(sysexData, sizeof(sysexData));
+}

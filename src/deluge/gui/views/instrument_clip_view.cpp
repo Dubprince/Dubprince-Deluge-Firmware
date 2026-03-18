@@ -717,9 +717,27 @@ ActionResult InstrumentClipView::buttonAction(deluge::hid::Button b, bool on, bo
 
 		if (Buttons::isShiftButtonPressed()) {
 			pasteNotes();
+			if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)) {
+				int32_t  xScrollTicks = currentSong->xScroll[NAVIGATION_CLIP];
+				uint32_t xZoomTicks   = currentSong->xZoom[NAVIGATION_CLIP];
+				uint32_t sixteenth    = currentSong->getSixteenthNoteLength();
+				uint8_t  step128      = (uint8_t)(xZoomTicks * 8u / sixteenth);
+				if (step128 == 0) step128 = 1;
+				uint16_t startCol = (uint16_t)(xScrollTicks / xZoomTicks);
+				midiEngine.sendAbletonPasteNotes(startCol, step128);
+			}
 		}
 		else {
 			copyNotes(nullptr, false);
+			if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)) {
+				int32_t  xScrollTicks = currentSong->xScroll[NAVIGATION_CLIP];
+				uint32_t xZoomTicks   = currentSong->xZoom[NAVIGATION_CLIP];
+				uint32_t sixteenth    = currentSong->getSixteenthNoteLength();
+				uint8_t  step128      = (uint8_t)(xZoomTicks * 8u / sixteenth);
+				if (step128 == 0) step128 = 1;
+				uint16_t startCol = (uint16_t)(xScrollTicks / xZoomTicks);
+				midiEngine.sendAbletonCopyNotes(startCol, step128);
+			}
 		}
 	}
 	else if (b == TEMPO_ENC && isUIModeActive(UI_MODE_AUDITIONING)
@@ -1704,8 +1722,17 @@ void InstrumentClipView::doubleClipLengthAction() {
 		}
 	}
 
+	// [Ableton Grid Mode] capture loop length in 16th notes BEFORE doubling
+	// Must use getSixteenthNoteLength() (not hardcoded 6) because the tick
+	// magnitude varies with song settings (default magnitude=2 → 24 ticks/16th).
+	const uint16_t abletonLen16 = static_cast<uint16_t>(
+	    getCurrentInstrumentClip()->loopLength / currentSong->getSixteenthNoteLength());
+
 	// Double the length, and duplicate the Clip content too
 	currentSong->doubleClipLength(getCurrentInstrumentClip(), action);
+
+	// [Ableton Grid Mode] mirror the double in the Ableton script
+	midiEngine.sendAbletonPatternDouble(abletonLen16);
 
 	zoomToMax(false);
 
@@ -1823,6 +1850,31 @@ void InstrumentClipView::handleProbabilityOrIteranceEditing(int8_t offset, bool 
 		}
 		else {
 			adjustNoteProbabilityWithOffset(offset);
+
+			// [Ableton Grid Mode v11] Notify Ableton of the new probability.
+			// Sends absolute value (not delta) so both devices stay in sync.
+			// Mirrors the adjustVelocity hook pattern exactly.
+			if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)) {
+				InstrumentClip* clip = getCurrentInstrumentClip();
+				int32_t  xScrollTicks = currentSong->xScroll[NAVIGATION_CLIP];
+				uint32_t xZoomTicks   = currentSong->xZoom[NAVIGATION_CLIP];
+				uint32_t sixteenth    = currentSong->getSixteenthNoteLength();
+				uint8_t  step128      = (uint8_t)(xZoomTicks * 8u / sixteenth);
+				if (step128 == 0) step128 = 1;
+				for (int32_t i = 0; i < kEditPadPressBufferSize; i++) {
+					if (editPadPresses[i].isActive && clip) {
+						int32_t  rawNote    = clip->getYNoteFromYDisplay(editPadPresses[i].yDisplay, currentSong);
+						uint32_t absTicks   = (uint32_t)(xScrollTicks
+						                      + (int32_t)editPadPresses[i].xDisplay * (int32_t)xZoomTicks);
+						uint16_t absCol     = (uint16_t)(absTicks / xZoomTicks);
+						// strip latching bit (bit 7), multiply by 5 → percentage 5–100
+						uint8_t  probVal    = editPadPresses[i].intendedProbability & 127;
+						uint8_t  probPct    = probVal * 5;
+						midiEngine.sendAbletonNoteProb(
+						    static_cast<uint8_t>(rawNote & 0x7F), absCol, probPct, step128);
+					}
+				}
+			}
 		}
 	}
 	else if (shouldEditIterance) {
@@ -1848,6 +1900,35 @@ const uint32_t auditionPadActionUIModes[] = {UI_MODE_AUDITIONING,
                                              0};
 
 ActionResult InstrumentClipView::padAction(int32_t x, int32_t y, int32_t velocity) {
+	// [Ableton Grid Mode v3] Send SysEx grid event with absolute column + step size
+	if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)) {
+		if (getCurrentOutputType() == OutputType::MIDI_OUT && x < kDisplayWidth) {
+			InstrumentClip* clip = getCurrentInstrumentClip();
+			if (clip) {
+				int32_t rawNote = clip->getYNoteFromYDisplay(y, currentSong);
+				// Compute absolute step column, honouring scroll and zoom.
+				// absCol is in step units (xZoomTicks per step), NOT 16th-note units.
+				// Using xZoomTicks as divisor ensures sub-16th zoom levels (1/32, 1/64)
+				// produce distinct absCol values for adjacent pads.
+				int32_t  xScrollTicks = currentSong->xScroll[NAVIGATION_CLIP];
+				uint32_t xZoomTicks   = currentSong->xZoom[NAVIGATION_CLIP];
+				uint32_t sixteenth    = currentSong->getSixteenthNoteLength();
+				uint32_t absTicks     = (uint32_t)(xScrollTicks + (int32_t)x * (int32_t)xZoomTicks);
+				uint16_t absCol       = (uint16_t)(absTicks / xZoomTicks); // step units
+				// step_128ths: step size in 128th-note units (8 = 1/16 default)
+				uint8_t  step128      = (uint8_t)(xZoomTicks * 8u / sixteenth);
+				if (step128 == 0) step128 = 1; // clamp for sub-128th zoom
+				midiEngine.sendAbletonGridEvent(
+				    static_cast<uint8_t>(rawNote & 0x7F),
+				    static_cast<uint8_t>(y),
+				    absCol,
+				    velocity > 0,
+				    static_cast<uint8_t>(velocity > 127 ? 127 : velocity),
+				    step128
+				);
+			}
+		}
+	}
 
 	// Drum Randomizer
 	if (x == 15 && y == 2 && velocity > 0
@@ -2832,6 +2913,28 @@ void InstrumentClipView::adjustVelocity(int32_t velocityChange) {
 
 	if (!inNoteEditor) {
 		displayVelocity(velocityValue, velocityChange);
+	}
+
+	// [Ableton Grid Mode v6] Notify Ableton of velocity change for each held pad
+	if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)
+	    && getCurrentOutputType() == OutputType::MIDI_OUT) {
+		InstrumentClip* clip    = getCurrentInstrumentClip();
+		int32_t  xScrollTicks   = currentSong->xScroll[NAVIGATION_CLIP];
+		uint32_t xZoomTicks     = currentSong->xZoom[NAVIGATION_CLIP];
+		uint32_t sixteenth      = currentSong->getSixteenthNoteLength();
+		uint8_t  step128        = (uint8_t)(xZoomTicks * 8u / sixteenth);
+		if (step128 == 0) step128 = 1;
+		for (int32_t i = 0; i < kEditPadPressBufferSize; i++) {
+			if (editPadPresses[i].isActive && clip) {
+				int32_t  rawNote  = clip->getYNoteFromYDisplay(editPadPresses[i].yDisplay, currentSong);
+				uint32_t absTicks = (uint32_t)(xScrollTicks
+				                    + (int32_t)editPadPresses[i].xDisplay * (int32_t)xZoomTicks);
+				uint16_t absCol   = (uint16_t)(absTicks / xZoomTicks);
+				uint8_t  vel      = (uint8_t)editPadPresses[i].intendedVelocity;
+				midiEngine.sendAbletonVelocityAdjust(
+				    static_cast<uint8_t>(rawNote & 0x7F), absCol, vel, step128);
+			}
+		}
 	}
 
 	reassessAllAuditionStatus();
@@ -6120,6 +6223,18 @@ ActionResult InstrumentClipView::verticalEncoderAction(int32_t offset, bool inCa
 		return ActionResult::REMIND_ME_OUTSIDE_CARD_ROUTINE; // Allow sometimes.
 	}
 
+	// [Ableton Grid Mode v5] Notify Ableton script of vertical scroll
+	// Only send scroll when no modifier keys change the meaning of the gesture:
+	//   Y_ENC + V_ENC  → transpose / note move (not a scroll)
+	//   Shift + V_ENC  → transpose clip (proto to be added)
+	//   Notes + V_ENC  → other note operations
+	if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)
+	    && !Buttons::isButtonPressed(deluge::hid::button::Y_ENC)
+	    && !Buttons::isShiftButtonPressed()
+	    && !isUIModeActive(UI_MODE_NOTES_PRESSED)) {
+		midiEngine.sendAbletonScroll(1, offset > 0 ? 1 : 0);
+	}
+
 	bool inNoteRowEditor = getCurrentUI() == &soundEditor && soundEditor.inNoteRowEditor();
 
 	char modelStackMemory[MODEL_STACK_MAX_SIZE];
@@ -6177,6 +6292,14 @@ ActionResult InstrumentClipView::commandTransposeKey(int32_t offset, bool inCard
 	InstrumentClip* clip = getCurrentInstrumentClip();
 	auto nudgeType = Buttons::isShiftButtonPressed() ? VerticalNudgeType::ROW : VerticalNudgeType::OCTAVE;
 	clip->nudgeNotesVertically(offset, nudgeType, modelStack);
+
+	// [Ableton Grid Mode v10] Notify Ableton that the clip was transposed
+	// ROW nudge (Shift held) = ±1 semitone per encoder tick
+	// OCTAVE nudge (no Shift) = ±12 semitones per encoder tick
+	if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)) {
+		int32_t semitones = (nudgeType == VerticalNudgeType::ROW) ? offset : (offset * 12);
+		midiEngine.sendAbletonTranspose(semitones);
+	}
 
 	recalculateColours();
 	uiNeedsRendering(getRootUI(), 0xFFFFFFFF, 0xFFFFFFFF);
@@ -6240,6 +6363,18 @@ ActionResult InstrumentClipView::horizontalEncoderAction(int32_t offset) {
 		return ActionResult::REMIND_ME_OUTSIDE_CARD_ROUTINE; // Just be safe - maybe not necessary
 	}
 
+	// [Ableton Grid Mode v5] Notify Ableton script of horizontal scroll
+	// Only send scroll when no modifier keys change the meaning of the gesture:
+	//   Shift + H_ENC  → clip length change (proto 0x09, handled in ClipView)
+	//   Y_ENC + H_ENC  → clip shift         (proto 0x08, handled in ClipView)
+	//   Notes + H_ENC  → velocity adjust    (proto 0x06, handled below)
+	if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)
+	    && !Buttons::isShiftButtonPressed()
+	    && !Buttons::isButtonPressed(deluge::hid::button::Y_ENC)
+	    && !isUIModeActive(UI_MODE_NOTES_PRESSED)) {
+		midiEngine.sendAbletonScroll(0, offset > 0 ? 1 : 0);
+	}
+
 	// If holding down notes
 	if (isUIModeActive(UI_MODE_NOTES_PRESSED)) {
 
@@ -6256,6 +6391,28 @@ ActionResult InstrumentClipView::horizontalEncoderAction(int32_t offset) {
 			else if (isUIModeActive(UI_MODE_HOLDING_HORIZONTAL_ENCODER_BUTTON)
 			         && isUIModeWithinRange(noteNudgeUIModes)) {
 				nudgeNotes(offset);
+				if (runtimeFeatureSettings.isOn(RuntimeFeatureSettingType::AbletonGridMode)) {
+					InstrumentClip* clip = getCurrentInstrumentClip();
+					int32_t  xScrollTicks = currentSong->xScroll[NAVIGATION_CLIP];
+					uint32_t xZoomTicks   = currentSong->xZoom[NAVIGATION_CLIP];
+					uint32_t sixteenth    = currentSong->getSixteenthNoteLength();
+					uint8_t  step128      = (uint8_t)(xZoomTicks * 8u / sixteenth);
+					if (step128 == 0) step128 = 1;
+					uint8_t  dir = (offset > 0) ? 1 : 0;
+					for (int32_t i = 0; i < kEditPadPressBufferSize; i++) {
+						if (editPadPresses[i].isActive && clip) {
+							int32_t rawNote = clip->getYNoteFromYDisplay(
+							    editPadPresses[i].yDisplay, currentSong);
+							uint16_t absCol = (uint16_t)(
+							    (xScrollTicks + (int32_t)editPadPresses[i].xDisplay
+							     * (int32_t)xZoomTicks)
+							    / xZoomTicks);
+							midiEngine.sendAbletonNoteNudge(
+							    static_cast<uint8_t>(rawNote & 0x7F),
+							    absCol, dir, step128);
+						}
+					}
+				}
 			}
 		}
 		return ActionResult::DEALT_WITH;

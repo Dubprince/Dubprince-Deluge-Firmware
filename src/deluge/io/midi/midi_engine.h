@@ -98,6 +98,48 @@ public:
 	void setupUSBHostReceiveTransfer(int32_t ip, int32_t midiDeviceNum);
 	void flushUSBMIDIOutput();
 
+	// Ableton Grid Mode v3: send SysEx pad event with absolute column and step size
+	// abs_col   = absolute 16th-note column (accounts for scroll + zoom)
+	// step_128ths = step size in 128th-note units (8 = default 1/16)
+	void sendAbletonGridEvent(uint8_t note, uint8_t row, uint16_t abs_col,
+	                          bool on, uint8_t velocity, uint8_t step_128ths);
+	// Ableton Grid Mode v4: notify script that pattern was doubled (Shift+<>Encoder)
+	// len16 = original loop length in 16th-note units
+	void sendAbletonPatternDouble(uint16_t len16);
+	// Ableton Grid Mode v5: scroll encoder was turned — axis 0=horizontal 1=vertical,
+	// direction 0=left/down  1=right/up
+	void sendAbletonScroll(uint8_t axis, uint8_t direction);
+	// Ableton Grid Mode v6: note velocity was adjusted (hold pad + turn <>encoder)
+	// abs_col in step units, step_128ths = step size in 128th-note units
+	void sendAbletonVelocityAdjust(uint8_t note, uint16_t abs_col,
+	                               uint8_t velocity, uint8_t step_128ths);
+	// Ableton Grid Mode v7: clip was cleared (hold <>encoder + press BACK)
+	void sendAbletonClearClip();
+	// Ableton Grid Mode v8: all notes shifted horizontally (hold Y_ENC + turn H_ENC)
+	void sendAbletonClipShift(int32_t offset, uint8_t step_128ths);
+	// Ableton Grid Mode v9: clip length changed (Shift + turn H_ENC)
+	void sendAbletonClipLength(uint32_t newLengthTicks);
+	// Ableton Grid Mode v10: clip transposed (hold Y_ENC + turn V_ENC)
+	// semitones = ±12 for octave (no Shift), ±1 for semitone (with Shift)
+	void sendAbletonTranspose(int32_t semitones);
+	// Ableton Grid Mode v11: note probability adjusted (hold Pad + turn Select anticlockwise)
+	// prob_percent: probability as percentage 5–100 (Deluge internal 1–20 × 5)
+	void sendAbletonNoteProb(uint8_t note, uint16_t abs_col,
+	                         uint8_t prob_percent, uint8_t step_128ths);
+	// Ableton Grid Mode v14: note nudged horizontally (Hold Pad + press & turn Horizontal)
+	// direction: 0=left/earlier  1=right/later  — nudge by 1/128th note per tick
+	void sendAbletonNoteNudge(uint8_t note, uint16_t abs_col,
+	                          uint8_t direction, uint8_t step_128ths);
+	// Ableton Grid Mode v12/v13: notes copied/pasted (Hold Learn + turn Horizontal /
+	// Hold Learn + Shift + turn Horizontal)
+	// start_col: absolute column index of left edge of screen, step_128ths: step size
+	void sendAbletonCopyNotes(uint16_t start_col, uint8_t step_128ths);
+	void sendAbletonPasteNotes(uint16_t start_col, uint8_t step_128ths);
+
+
+	// Ableton Grid Mode: send SysEx pad event (note, row, column, on/off, velocity)
+
+
 	// If bit "16" (actually bit 4) is 1, this is a program change. (Wait, still?)
 	LearnedMIDI globalMIDICommands[kNumGlobalMIDICommands];
 
@@ -150,6 +192,11 @@ private:
 
 	int32_t getPotentialNumConnectedUSBMIDIDevices(int32_t ip);
 };
+
+// Ableton Grid Mode: row currently selected as copy source (-1 = none).
+// Written by MidiEngine::midiSysexReceived, read by InstrumentClipView.
+extern int8_t abletonCopySourceRow;
+
 
 uint32_t setupUSBMessage(MIDIMessage message);
 
