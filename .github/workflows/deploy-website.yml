@@ -46,7 +46,7 @@ jobs:
       # This gets us the site base URL
       - name: Setup Pages
         id: setup_pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Build website
         run: bun run build
@@ -105,9 +105,9 @@ jobs:
           name: doxygen-artifact
           path: website/dist/doxygen
       - name: Upload artifact to GitHub Pages
-        uses: actions/upload-pages-artifact@v4
+        uses: actions/upload-pages-artifact@v5
         with:
           path: website/dist
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
